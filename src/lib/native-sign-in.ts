@@ -1,6 +1,7 @@
 import * as AppleAuthentication from 'expo-apple-authentication';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from 'expo-crypto';
-import { GoogleSignin, isSuccessResponse } from '@react-native-google-signin/google-signin';
+import { TurboModuleRegistry } from 'react-native';
 
 /**
  * Native Google and Apple sign-in. The tokens they return are handed to the website's own
@@ -18,20 +19,37 @@ export type NativeCredential =
 
 let googleConfigured = false;
 
+/**
+ * Google sign-in is native code that Expo Go does not include (it needs a development build).
+ * Load it only when its native module is present, so the rest of the app runs in Expo Go.
+ */
+function hasGoogleNative() {
+  return process.env.EXPO_OS === 'ios' && TurboModuleRegistry.get('RNGoogleSignin') != null;
+}
+
+async function loadGoogle() {
+  const module = await import('@react-native-google-signin/google-signin');
+  if (!googleConfigured) {
+    module.GoogleSignin.configure({ iosClientId: GOOGLE_IOS_CLIENT_ID });
+    googleConfigured = true;
+  }
+  return module;
+}
+
 /** Providers this device can use natively. Android needs its own Firebase app before Google works there. */
 export async function availableNativeProviders(): Promise<NativeProvider[]> {
   if (process.env.EXPO_OS !== 'ios') return [];
+  // In Expo Go, Apple and Google issue tokens to Expo Go rather than this app, so Firebase rejects them.
+  if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient) return [];
   const apple = await AppleAuthentication.isAvailableAsync().catch(() => false);
-  return apple ? ['apple', 'google'] : ['google'];
+  return [...(apple ? (['apple'] as const) : []), ...(hasGoogleNative() ? (['google'] as const) : [])];
 }
 
 /** Runs the native sign-in sheet. Resolves `null` when the person cancels. */
 export async function nativeSignIn(provider: NativeProvider): Promise<NativeCredential | null> {
   if (provider === 'google') {
-    if (!googleConfigured) {
-      GoogleSignin.configure({ iosClientId: GOOGLE_IOS_CLIENT_ID });
-      googleConfigured = true;
-    }
+    if (!hasGoogleNative()) return null;
+    const { GoogleSignin, isSuccessResponse } = await loadGoogle();
     const response = await GoogleSignin.signIn();
     if (!isSuccessResponse(response)) return null;
     if (!response.data.idToken) throw new Error('Google did not return an ID token.');
@@ -60,5 +78,7 @@ export async function nativeSignIn(provider: NativeProvider): Promise<NativeCred
 
 /** Forget the Google account choice so the next Google sign-in offers the account picker again. */
 export async function nativeSignOut() {
-  if (process.env.EXPO_OS === 'ios' && googleConfigured) await GoogleSignin.signOut().catch(() => null);
+  if (!googleConfigured) return;
+  const { GoogleSignin } = await loadGoogle();
+  await GoogleSignin.signOut().catch(() => null);
 }
